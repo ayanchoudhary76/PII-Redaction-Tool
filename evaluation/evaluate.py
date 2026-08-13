@@ -3,10 +3,14 @@ evaluate.py
 -----------
 Evaluation framework for the PII Redaction Tool.
 
-Two modes:
-  1. Self-evaluation (automated) — no ground truth needed.
-     Compares original vs. redacted document using the detector itself.
-  2. Ground-truth comparison (optional) — if evaluation/ground_truth.json exists,
+Three evaluation modes:
+  1. Text-Match Recall (PRIMARY) — checks whether each original PII string is
+     still present in the redacted document.  Immune to the "fake looks like PII"
+     problem that inflates the old residual-count metric.
+  2. Residual entity scan (SECONDARY) — re-runs the detector on the redacted doc.
+     Useful for spotting entirely new PII introduced by bad replacement, but
+     over-counts because realistic fake values trigger the detector.
+  3. Ground-truth comparison (optional) — if evaluation/ground_truth.json exists,
      computes true Precision / Recall / F1 with span-overlap matching.
 
 Usage
@@ -127,6 +131,112 @@ def _check_consistency(mapping: dict[str, str]) -> list[str]:
                 + ", ".join(f"'{r}'" for r in reals[:5])
             )
     return issues
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Text-match recall (PRIMARY metric)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _full_text(para_dicts: list[dict]) -> str:
+    """Concatenate all paragraph texts into one searchable string."""
+    return "\n".join(pd.get("full_text", "") for pd in para_dicts)
+
+
+def _evaluate_text_replacement(
+    orig_entities: list[PIIEntity],
+    orig_paras: list[dict],
+    red_paras: list[dict],
+    orig_doc_path: str,
+) -> dict[str, Any]:
+    """
+    Primary recall metric: check whether each *original* PII string still
+    appears verbatim in the redacted document.
+
+    Logic
+    -----
+    - For every unique entity text detected in the original, search the full
+      redacted text (case-sensitive).  If the string is gone  → successfully
+      redacted.  If still present → leaked.
+    - Also run targeted checks for emails, phones, person names, CINs, PANs
+      and URLs using the original entity lists directly.
+
+    Returns a dict with keys:
+        total_unique      – number of unique PII strings examined
+        redacted_count    – count successfully removed
+        leaked_count      – count still present
+        recall            – redacted_count / total_unique
+        by_type           – per-PIIType breakdown dict
+        targeted          – list of {check, orig_count, leaked, recall} dicts
+        leaked_samples    – up to 20 leaked entity texts (for report)
+    """
+    orig_full = _full_text(orig_paras)
+    red_full  = _full_text(red_paras)
+
+    # ── Per-entity-text search ────────────────────────────────────────────
+    # Deduplicate by (text, pii_type) — same text appearing as two types counts once per type
+    seen: set[tuple[str, str]] = set()
+    by_type: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"total": 0, "redacted": 0, "leaked": 0}
+    )
+    leaked_samples: list[str] = []
+    total_unique = 0
+    redacted_count = 0
+    leaked_count = 0
+
+    for ent in orig_entities:
+        key = (ent.text, ent.pii_type.name)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        total_unique += 1
+        by_type[ent.pii_type.name]["total"] += 1
+
+        if ent.text in red_full:
+            leaked_count += 1
+            by_type[ent.pii_type.name]["leaked"] += 1
+            if len(leaked_samples) < 20:
+                leaked_samples.append(f"{ent.pii_type.name}: {ent.text!r}")
+        else:
+            redacted_count += 1
+            by_type[ent.pii_type.name]["redacted"] += 1
+
+    recall = redacted_count / total_unique if total_unique > 0 else 0.0
+
+    # ── Targeted checks by high-value type ───────────────────────────────
+    targeted: list[dict[str, Any]] = []
+    for check_type, label in [
+        (PIIType.EMAIL,       "Emails"),
+        (PIIType.PHONE,       "Phone numbers"),
+        (PIIType.PERSON_NAME, "Person names"),
+        (PIIType.CIN,         "CIN numbers"),
+        (PIIType.PAN,         "PAN numbers"),
+        (PIIType.URL,         "URLs"),
+    ]:
+        type_entities = [e for e in orig_entities if e.pii_type == check_type]
+        unique_texts  = list({e.text for e in type_entities})
+        if not unique_texts:
+            continue
+        leaked_texts = [t for t in unique_texts if t in red_full]
+        n_leaked = len(leaked_texts)
+        n_orig   = len(unique_texts)
+        targeted.append({
+            "check":      f"Original {label} in redacted doc",
+            "orig_count": n_orig,
+            "leaked":     n_leaked,
+            "recall":     (n_orig - n_leaked) / n_orig if n_orig > 0 else 1.0,
+            "examples":   leaked_texts[:3],
+        })
+
+    return {
+        "total_unique":   total_unique,
+        "redacted_count": redacted_count,
+        "leaked_count":   leaked_count,
+        "recall":         recall,
+        "by_type":        dict(by_type),
+        "targeted":       targeted,
+        "leaked_samples": leaked_samples,
+    }
 
 
 def _sample_entities(
@@ -283,6 +393,7 @@ def _build_report(
     consistency_issues: list[str],
     sample_rows: list[dict[str, str]],
     gt_results: dict[str, Any] | None,
+    tm_results: dict[str, Any] | None = None,
 ) -> str:
     """Assemble the full markdown evaluation report."""
 
@@ -315,38 +426,119 @@ def _build_report(
     lines += [
         "## 1. Executive Summary",
         "",
-        "| Metric | Value |",
-        "|--------|-------|",
-        f"| PII entities in original | **{total_orig}** |",
-        f"| Residual PII in redacted | **{total_red}** |",
-        f"| Residual PII rate | **{_pct(residual_rate)}** |",
-        f"| Estimated redaction recall | **{_pct(est_recall)}** |",
-        f"| Unique real→fake mappings | **{len(mapping)}** |",
-        f"| Consistency issues found | **{len(consistency_issues)}** |",
-        "",
-        "> **Estimated Recall** = 1 − (entities found in redacted ÷ entities found in original).  ",
-        "> A value close to 100 % means nearly all PII was replaced.  ",
-        "> This is a *lower-bound* estimate — the detector may miss some PII in both documents equally.",
-        "",
-        "---",
-        "",
     ]
 
-    # ── Per-type breakdown ───────────────────────────────────────────────
+    # Primary: Text-Match Recall
+    if tm_results:
+        tm = tm_results
+        tm_recall = tm["recall"]
+        tm_status = "Excellent" if tm_recall >= 0.95 else ("Good" if tm_recall >= 0.80 else "Needs improvement")
+        lines += [
+            "### Text-Match Recall (Primary Metric)",
+            "",
+            "> This metric directly checks whether each original PII string still appears",
+            "> verbatim in the redacted document. It is **not** affected by the detector",
+            "> firing on realistic fake replacements.",
+            "",
+            "| Metric | Value |",
+            "|--------|-------|",
+            f"| Unique PII values in original | **{tm['total_unique']}** |",
+            f"| Successfully redacted (not found in output) | **{tm['redacted_count']}** |",
+            f"| Leaked PII (still found verbatim in output) | **{tm['leaked_count']}** |",
+            f"| **Text-Match Recall** | **{_pct(tm_recall)}** ({tm_status}) |",
+            f"| Unique real→fake mappings | **{len(mapping)}** |",
+            f"| Consistency issues | **{len(consistency_issues)}** |",
+            "",
+            "### Per-Type Text-Match Recall",
+            "",
+            "| PII Type | Unique Values | Redacted | Leaked | Recall |",
+            "|----------|:-------------:|:--------:|:------:|:------:|",
+        ]
+        for t in sorted(tm["by_type"].keys()):
+            d = tm["by_type"][t]
+            tot  = d["total"]
+            red  = d["redacted"]
+            lkd  = d["leaked"]
+            rec  = red / tot if tot > 0 else 1.0
+            flag = "✅" if rec >= 0.95 else ("⚠️" if rec >= 0.80 else "❌")
+            lines.append(f"| `{t}` | {tot} | {red} | {lkd} | {_pct(rec)} {flag} |")
+
+        if tm["targeted"]:
+            lines += [
+                "",
+                "### Targeted Checks (High-Value PII Types)",
+                "",
+                "| Check | Unique in Original | Leaked | Recall | Status |",
+                "|-------|:-----------------:|:------:|:------:|:------:|",
+            ]
+            for tc in tm["targeted"]:
+                rec_flag = "✅" if tc["recall"] >= 0.95 else ("⚠️" if tc["recall"] >= 0.80 else "❌")
+                lines.append(
+                    f"| {tc['check']} | {tc['orig_count']} | {tc['leaked']} "
+                    f"| {_pct(tc['recall'])} | {rec_flag} |"
+                )
+                if tc["examples"]:
+                    ex_str = ", ".join(f"`{e}`" for e in tc["examples"])
+                    lines.append(f"| *(leaked examples: {ex_str})* | | | | |")
+
+        if tm["leaked_samples"]:
+            lines += [
+                "",
+                "### Leaked PII Samples (up to 20)",
+                "",
+                "The following original PII strings were found verbatim in the redacted document:",
+                "",
+            ]
+            for sample in tm["leaked_samples"]:
+                lines.append(f"- `{sample}`")
+        else:
+            lines += [
+                "",
+                "> ✅ **No verbatim PII leakage detected.** "
+                "None of the original PII strings appear unchanged in the redacted document.",
+            ]
+    else:
+        # Fallback: old residual metric
+        lines += [
+            "| Metric | Value |",
+            "|--------|-------|",
+            f"| PII entities in original | **{total_orig}** |",
+            f"| Residual PII in redacted | **{total_red}** |",
+            f"| Estimated redaction recall | **{_pct(est_recall)}** |",
+            f"| Unique real->fake mappings | **{len(mapping)}** |",
+            f"| Consistency issues found | **{len(consistency_issues)}** |",
+        ]
+
+    lines += ["", "---", ""]
+
+    # ── Residual Entity Scan (secondary) ─────────────────────────────────
     lines += [
-        "## 2. Per-Type Breakdown",
+        "## 2. Residual Entity Detection (Secondary Metric)",
         "",
-        "| PII Type | Original | Residual | Redaction Rate | Status |",
-        "|----------|----------|----------|---------------|--------|",
+        "> **Note:** This metric re-runs the PII detector on the redacted document.",
+        "> Because we replace real PII with realistic-looking fake alternatives",
+        "> (e.g., real company names → fake company names), the detector naturally",
+        "> fires on these fakes, inflating the \"residual\" count. The Text-Match",
+        "> evaluation in Section 1 is the more accurate measure of redaction quality.",
+        "",
+        "| Metric | Value |",
+        "|--------|-------|",
+        f"| Detector hits in original | {total_orig} |",
+        f"| Detector hits in redacted | {total_red} |",
+        f"| Raw residual rate | {_pct(residual_rate)} |",
+        f"| Naive recall estimate | {_pct(est_recall)} *(inflated by fake-PII hits)* |",
+        "",
+        "### Per-Type Detector Counts",
+        "",
+        "| PII Type | Original Hits | Redacted Hits | Raw Rate |",
+        "|----------|:-------------:|:-------------:|:--------:|",
     ]
     for t in all_types:
         o = orig_counts.get(t, 0)
         r = red_counts.get(t, 0)
         rate = (1 - r / o) if o > 0 else 1.0
-        status = "✅" if rate >= 0.95 else ("⚠️" if rate >= 0.80 else "❌")
-        lines.append(f"| `{t}` | {o} | {r} | {_pct(rate)} | {status} |")
+        lines.append(f"| `{t}` | {o} | {r} | {_pct(rate)} |")
 
-    # Flag expected-zero types
     expected_zero = {"SSN", "CREDIT_CARD", "IP_ADDRESS"}
     zero_types = [t for t in PIIType.__members__ if orig_counts.get(t, 0) == 0]
     expected_zero_found = [t for t in zero_types if t in expected_zero]
@@ -472,17 +664,27 @@ def _build_report(
 
     # ── Recommendations ──────────────────────────────────────────────────
     sec_num += 1
+    tm_recall_val = tm_results["recall"] if tm_results else 0.0
     lines += [
         f"## {sec_num}. Recommendations",
         "",
         "| Priority | Recommendation |",
         "|----------|---------------|",
-        "| 🔴 High | **Label 200 spans** as ground truth and run Mode 2 to get real F1 scores. |",
-        "| 🔴 High | **Review residual PII** — open the redacted doc and search for known director names. |",
-        "| 🟠 Medium | **Add DIN detection** — 8-digit director IDs are currently regex-only; add context filter. |",
-        "| 🟠 Medium | **Tighten PHONE regex** — reduce STD-code false positives by requiring context (tel., ph., mobile). |",
-        "| 🟡 Low | **Expand address heuristics** — add more Indian city names to the address-context keyword list. |",
-        "| 🟡 Low | **Use `en_core_web_trf`** (transformer model) for higher NER accuracy on Indian names. |",
+    ]
+    if tm_recall_val < 0.95:
+        lines.append(
+            "| High | **Investigate leaked PII** — see leaked samples in Section 1; "
+            "these are verbatim original strings still present in the redacted document. |"
+        )
+    lines += [
+        "| Medium | **Label 100 spans** as ground truth and run Mode 2 (`--ground-truth`) "
+        "to measure true Precision/Recall/F1. |",
+        "| Medium | **Tighten PHONE regex** — reduce STD-code false positives by "
+        "requiring adjacent context keywords (Tel., Ph., Mobile). |",
+        "| Low | **Upgrade to `en_core_web_trf`** (transformer NER) for better Indian "
+        "personal name detection and fewer COMPANY_NAME false positives. |",
+        "| Low | **Expand address keywords** — add district names and Indian "
+        "state capitals to improve PIN code context gating. |",
         "",
         "---",
         "",
@@ -519,7 +721,15 @@ def run_evaluation(
     print(f"[SCAN] Scanning redacted document: {redacted_path}")
     red_paras = _extract_all_text(redacted_path)
     red_entities = _detect_all(red_paras, detector)
-    print(f"    >> {len(red_entities)} residual entities detected in redacted")
+    print(f"    >> {len(red_entities)} residual detector hits in redacted")
+
+    # ── Text-match recall (PRIMARY) ───────────────────────────────────────
+    print("[MATCH] Running text-match recall evaluation...")
+    tm_results = _evaluate_text_replacement(orig_entities, orig_paras, red_paras, original_path)
+    print(f"    >> Unique PII texts : {tm_results['total_unique']}")
+    print(f"    >> Redacted (gone)  : {tm_results['redacted_count']}")
+    print(f"    >> Leaked (present) : {tm_results['leaked_count']}")
+    print(f"    >> Text-Match Recall: {_pct(tm_results['recall'])}")
 
     # ── Mapping report ────────────────────────────────────────────────────
     print(f"[MAP] Parsing mapping report: {mapping_path}")
@@ -550,6 +760,7 @@ def run_evaluation(
         orig_entities, red_entities,
         mapping, consistency_issues,
         sample_rows, gt_results,
+        tm_results=tm_results,
     )
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -558,24 +769,28 @@ def run_evaluation(
 
     print(f"\n[DONE] Evaluation report written -> {output_path}")
 
-    # Quick console summary
+    # Console summary — lead with text-match
     total_orig = len(orig_entities)
-    total_red = len(red_entities)
+    total_red  = len(red_entities)
     residual_rate = total_red / total_orig if total_orig > 0 else 0.0
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 54)
     print("  EVALUATION SUMMARY")
-    print("=" * 50)
-    print(f"  Original entities   : {total_orig}")
-    print(f"  Residual entities   : {total_red}")
-    print(f"  Residual rate       : {_pct(residual_rate)}")
-    print(f"  Est. recall         : {_pct(1 - residual_rate)}")
+    print("=" * 54)
+    print(f"  [PRIMARY]  Text-Match Recall   : {_pct(tm_results['recall'])}")
+    print(f"             Unique PII checked  : {tm_results['total_unique']}")
+    print(f"             Successfully removed: {tm_results['redacted_count']}")
+    print(f"             Leaked (verbatim)   : {tm_results['leaked_count']}")
+    print("-" * 54)
+    print(f"  [SECONDARY] Residual rate      : {_pct(residual_rate)}  (inflated by fake-PII hits)")
+    print("-" * 54)
     print(f"  Unique mappings     : {len(mapping)}")
     print(f"  Consistency issues  : {len(consistency_issues)}")
     if gt_results:
+        print("-" * 54)
         print(f"  Precision (GT)      : {_pct(gt_results['precision'])}")
         print(f"  Recall (GT)         : {_pct(gt_results['recall'])}")
         print(f"  F1 (GT)             : {_pct(gt_results['f1'])}")
-    print("=" * 50 + "\n")
+    print("=" * 54 + "\n")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
