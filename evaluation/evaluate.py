@@ -97,7 +97,10 @@ def _parse_mapping_report(mapping_path: str) -> dict[str, str]:
     """
     Parse mapping_report.txt produced by PIIReplacer.get_mapping_report().
 
-    Expected line format:   'real_value'   → 'fake_value'
+    Handles both arrow styles:
+      'real_value'  -> 'fake_value'   (current ASCII format)
+      'real_value'  -> 'fake_value'   (legacy Unicode arrow)
+    Also prints the report timestamp if found (for provenance verification).
     Returns {real: fake}.
     """
     mapping: dict[str, str] = {}
@@ -105,10 +108,15 @@ def _parse_mapping_report(mapping_path: str) -> dict[str, str]:
         return mapping
     with open(mapping_path, encoding="utf-8") as fh:
         for line in fh:
-            line = line.strip()
-            if " → " not in line:
+            raw = line.strip()
+            # Print timestamp header for provenance
+            if raw.startswith("Generated :"):
+                print(f"    >> Mapping report timestamp: {raw[len('Generated :'):].strip()}")
+            # Support both arrow styles
+            arrow = " -> " if " -> " in raw else (" \u2192 " if " \u2192 " in raw else None)
+            if arrow is None:
                 continue
-            parts = line.split(" → ", maxsplit=1)
+            parts = raw.split(arrow, maxsplit=1)
             if len(parts) != 2:
                 continue
             real = parts[0].strip().strip("'\"")

@@ -92,15 +92,21 @@ class PIIReplacer:
         return self._match_case(entity.text, fake)
 
     def get_mapping_report(self) -> str:
-        """Return a human-readable report of all real → fake mappings."""
+        """Return a human-readable report of all real -> fake mappings."""
+        from datetime import datetime as _dt
         if not self.mapping:
             return "No PII entities have been replaced yet."
 
-        lines = ["=" * 60, "PII Replacement Mapping Report", "=" * 60, ""]
-        # Group by scanning the mapping dict (we don't track type separately,
-        # so we just show all mappings in alphabetical order)
+        run_ts = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+        lines = [
+            "=" * 60,
+            "PII Replacement Mapping Report",
+            f"Generated : {run_ts}",
+            "=" * 60,
+            "",
+        ]
         for real, fake in sorted(self.mapping.items()):
-            lines.append(f"  {real!r:45s} → {fake!r}")
+            lines.append(f"  {real!r:45s} -> {fake!r}")
         lines.append("")
         lines.append(f"Total mappings: {len(self.mapping)}")
         return "\n".join(lines)
