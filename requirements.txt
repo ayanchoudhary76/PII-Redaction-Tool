@@ -1,0 +1,4 @@
+spacy>=3.7
+python-docx>=1.1
+faker>=28.0
+regex
