@@ -46,7 +46,7 @@ def _print_progress(current: int, total: int, prefix: str = "Progress") -> None:
         return
     pct = current / total
     filled = int(_BAR_WIDTH * pct)
-    bar = "█" * filled + "░" * (_BAR_WIDTH - filled)
+    bar = "#" * filled + "." * (_BAR_WIDTH - filled)
     print(f"\r{prefix}: |{bar}| {current}/{total} ({pct:.0%})", end="", flush=True)
     if current >= total:
         print()  # final newline
@@ -140,20 +140,20 @@ def run_redaction(
     pipeline_start = time.perf_counter()
 
     # ── 1. Initialise ─────────────────────────────────────────────────────
-    print("\n🔧  Initialising components...")
+    print("\n[INIT] Initialising components...")
     handler = DocxHandler()
     detector = PIIDetector()
     replacer = PIIReplacer(seed=seed)
-    print("    ✓ DocxHandler, PIIDetector, PIIReplacer ready")
+    print("    >> DocxHandler, PIIDetector, PIIReplacer ready")
 
     # ── 2. Read document ──────────────────────────────────────────────────
-    print(f"\n📄  Reading document: {input_path}")
+    print(f"\n[READ] Reading document: {input_path}")
     para_dicts = handler.read_docx(input_path)
     total = len(para_dicts)
-    print(f"    ✓ Read {total} text block(s) from document")
+    print(f"    >> Read {total} text block(s) from document")
 
     # ── 3. Detect & Replace ───────────────────────────────────────────────
-    print("\n🔍  Detecting and replacing PII...")
+    print("\n[SCAN] Detecting and replacing PII...")
     replacements_map: dict[str, list[tuple[int, int, str]]] = {}
     entities_by_type: dict[str, int] = defaultdict(int)
     total_entities = 0
@@ -187,13 +187,13 @@ def run_redaction(
         if idx % 100 == 0 or idx == total:
             _print_progress(idx, total, prefix="    Scanning")
 
-    print(f"\n    ✓ Found {total_entities} PII entity/entities across "
+    print(f"\n    >> Found {total_entities} PII entity/entities across "
           f"{len(replacements_map)} text block(s)")
 
     # ── 4. Write redacted document ─────────────────────────────────────────
-    print(f"\n💾  Writing redacted document → {output_path}")
+    print(f"\n[WRITE] Writing redacted document -> {output_path}")
     handler.write_redacted_docx(output_path, input_path, replacements_map)
-    print("    ✓ Redacted document saved")
+    print("    >> Redacted document saved")
 
     # ── 5. Save mapping report ─────────────────────────────────────────────
     report_dir = os.path.dirname(os.path.abspath(output_path))
@@ -201,10 +201,10 @@ def run_redaction(
     report_text = replacer.get_mapping_report()
     with open(mapping_report_path, "w", encoding="utf-8") as fh:
         fh.write(report_text)
-    print(f"    ✓ Mapping report saved → {mapping_report_path}")
+    print(f"    >> Mapping report saved -> {mapping_report_path}")
 
     elapsed = time.perf_counter() - pipeline_start
-    print(f"\n⏱   Total time: {elapsed:.1f}s")
+    print(f"\n[TIME] Total time: {elapsed:.1f}s")
 
     return {
         "total_paragraphs": total,
@@ -290,7 +290,7 @@ if __name__ == "__main__":
 
     # Validate input file
     if not os.path.isfile(args.input):
-        print(f"❌  Error: Input file not found: '{args.input}'", file=sys.stderr)
+        print(f"[ERROR] Input file not found: '{args.input}'", file=sys.stderr)
         print("    Hint: run from the project root directory, or pass the full path with -i",
               file=sys.stderr)
         sys.exit(1)
@@ -313,10 +313,10 @@ if __name__ == "__main__":
             seed=args.seed,
         )
     except FileNotFoundError as exc:
-        print(f"\n❌  File error: {exc}", file=sys.stderr)
+        print(f"\n[ERROR] File error: {exc}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001
-        print(f"\n❌  Unexpected error: {exc}", file=sys.stderr)
+        print(f"\n[ERROR] Unexpected error: {exc}", file=sys.stderr)
         import traceback
         traceback.print_exc()
         sys.exit(2)

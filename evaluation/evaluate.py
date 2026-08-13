@@ -510,31 +510,31 @@ def run_evaluation(
     detector = PIIDetector()
 
     # ── Original document ─────────────────────────────────────────────────
-    print(f"📄  Scanning original document: {original_path}")
+    print(f"[SCAN] Scanning original document: {original_path}")
     orig_paras = _extract_all_text(original_path)
     orig_entities = _detect_all(orig_paras, detector)
-    print(f"    ✓ {len(orig_entities)} entities detected in original")
+    print(f"    >> {len(orig_entities)} entities detected in original")
 
     # ── Redacted document ─────────────────────────────────────────────────
-    print(f"📄  Scanning redacted document: {redacted_path}")
+    print(f"[SCAN] Scanning redacted document: {redacted_path}")
     red_paras = _extract_all_text(redacted_path)
     red_entities = _detect_all(red_paras, detector)
-    print(f"    ✓ {len(red_entities)} residual entities detected in redacted")
+    print(f"    >> {len(red_entities)} residual entities detected in redacted")
 
     # ── Mapping report ────────────────────────────────────────────────────
-    print(f"🗺   Parsing mapping report: {mapping_path}")
+    print(f"[MAP] Parsing mapping report: {mapping_path}")
     mapping = _parse_mapping_report(mapping_path)
     consistency_issues = _check_consistency(mapping)
-    print(f"    ✓ {len(mapping)} mappings, {len(consistency_issues)} consistency issue(s)")
+    print(f"    >> {len(mapping)} mappings, {len(consistency_issues)} consistency issue(s)")
 
     # ── Sample ────────────────────────────────────────────────────────────
-    print(f"🎲  Sampling {sample_size} entities for manual precision review…")
+    print(f"[SAMPLE] Sampling {sample_size} entities for manual precision review...")
     sample_rows = _sample_entities(orig_entities, orig_paras, sample_size, seed)
 
     # ── Ground truth (optional) ───────────────────────────────────────────
     gt_results: dict[str, Any] | None = None
     if gt_path and os.path.isfile(gt_path):
-        print(f"📊  Comparing against ground truth: {gt_path}")
+        print(f"[GT] Comparing against ground truth: {gt_path}")
         gt_results = _compare_ground_truth(orig_entities, gt_path)
         print(
             f"    ✓ Precision={_pct(gt_results['precision'])}  "
@@ -542,7 +542,7 @@ def run_evaluation(
             f"F1={_pct(gt_results['f1'])}"
         )
     else:
-        print("ℹ   No ground-truth file found — skipping Mode 2 comparison.")
+        print("[INFO] No ground-truth file found -- skipping Mode 2 comparison.")
 
     # ── Write report ──────────────────────────────────────────────────────
     report_md = _build_report(
@@ -556,7 +556,7 @@ def run_evaluation(
     with open(output_path, "w", encoding="utf-8") as fh:
         fh.write(report_md)
 
-    print(f"\n✅  Evaluation report written → {output_path}")
+    print(f"\n[DONE] Evaluation report written -> {output_path}")
 
     # Quick console summary
     total_orig = len(orig_entities)
@@ -650,7 +650,7 @@ if __name__ == "__main__":
     # Validate required inputs
     for label, path in [("original", args.original), ("redacted", args.redacted)]:
         if not os.path.isfile(path):
-            print(f"❌  {label.capitalize()} file not found: '{path}'", file=sys.stderr)
+            print(f"[ERROR] {label.capitalize()} file not found: '{path}'", file=sys.stderr)
             sys.exit(1)
 
     run_evaluation(
