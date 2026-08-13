@@ -141,6 +141,38 @@ python -m evaluation.evaluate --ground-truth evaluation/ground_truth.json
 
 ---
 
+## Results
+
+Tested on the Red Herring Prospectus (KSH International Limited, ~370KB, 4,686 text blocks).
+
+### Detection Summary
+| PII Type | Detected |
+|----------|----------|
+| Company Names | 1,944 |
+| Person Names | 728 |
+| Addresses | 385 |
+| Email Addresses | 69 |
+| URLs | 59 |
+| Dates of Birth | 55 |
+| Phone Numbers | 49 |
+| CIN Numbers | 9 |
+| PIN Codes | 1 |
+| **Total** | **3,299** |
+
+### Evaluation Metrics
+| Metric | Value |
+|--------|-------|
+| **Text-Match Recall** | **92.7%** |
+| Unique PII values mapped | 641 |
+| Mapping consistency | 100% (0 issues) |
+| Processing time | ~31 seconds |
+
+> **Text-Match Recall** measures what percentage of original PII strings are completely absent from the redacted document. Of 1,501 unique PII strings, 1,392 were successfully removed. The remaining 109 (7.3%) are mostly short common strings (city names, single-word fragments) that also appear in non-PII contexts.
+
+For the full evaluation report with per-type breakdown, precision samples, and known limitations, see [evaluation/evaluation_report.md](evaluation/evaluation_report.md).
+
+---
+
 ## Project Structure
 
 ```
@@ -159,11 +191,13 @@ scalerAIProject/
 │   ├── __init__.py              # Package marker
 │   ├── evaluate.py              # Evaluation framework (self-eval + ground truth)
 │   ├── ground_truth.json        # (Optional) labelled spans for Mode 2
-│   └── evaluation_report.md     # Generated report (after running evaluate.py)
+│   └── evaluation_report.md     # Generated evaluation report (committed)
 │
-├── Red Herring Prospectus.docx  # Input document (not committed)
-├── requirements.txt             # Python dependencies
-└── README.md                    # This file
+├── Red Herring Prospectus.docx          # Input document
+├── Red Herring Prospectus_redacted.docx # Redacted output (committed deliverable)
+├── mapping_report.txt                   # Real→fake PII mapping log (committed)
+├── requirements.txt                     # Python dependencies
+└── README.md                            # This file
 ```
 
 ---
@@ -257,13 +291,15 @@ That's it — the pipeline automatically picks it up on the next run.
 
 ## Evaluation
 
-The evaluation framework (`evaluation/evaluate.py`) provides two modes:
+The evaluation framework (`evaluation/evaluate.py`) provides three modes:
 
-1. **Self-evaluation (automated)** — runs the detector on both the original and redacted documents. The fraction of PII that "leaks through" into the redacted document gives a proxy recall metric. No labelled data required.
+1. **Text-Match Recall (primary, automated)** — directly checks whether each original PII string still appears verbatim in the redacted document. Immune to the "fake-data-looks-like-PII" problem that inflates residual-detector counts. **Achieved: 92.7%** on the test document.
 
-2. **Ground-truth comparison (optional)** — if `evaluation/ground_truth.json` exists (labelled span annotations), true Precision, Recall, and F1 are computed using ≥50% span-overlap matching.
+2. **Residual entity scan (secondary)** — re-runs the detector on both documents and compares entity counts. Useful signal, but inflated because realistic fake replacements also trigger the detector. Shown as a secondary metric in the report.
 
-See [`evaluation/evaluation_report.md`](evaluation/evaluation_report.md) for full results after running:
+3. **Ground-truth comparison (optional)** — if `evaluation/ground_truth.json` exists (labelled span annotations), true Precision, Recall, and F1 are computed using ≥50% span-overlap matching.
+
+See [`evaluation/evaluation_report.md`](evaluation/evaluation_report.md) for the full report.
 
 ```bash
 python -m evaluation.evaluate
