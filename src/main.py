@@ -221,10 +221,10 @@ def run_redaction(
 
 def _print_summary(summary: dict[str, Any]) -> None:
     """Pretty-print the final summary table."""
-    sep = "─" * 46
-    print("\n" + "═" * 46)
+    sep = "-" * 46
+    print("\n" + "=" * 46)
     print("  PII REDACTION SUMMARY")
-    print("═" * 46)
+    print("=" * 46)
     print(f"  Input paragraphs  : {summary['total_paragraphs']:>6}")
     print(f"  Total PII found   : {summary['total_entities_found']:>6}")
     print(sep)
@@ -241,7 +241,7 @@ def _print_summary(summary: dict[str, Any]) -> None:
     print(sep)
     print(f"  Output  : {summary['output_path']}")
     print(f"  Report  : {summary['mapping_report_path']}")
-    print("═" * 46 + "\n")
+    print("=" * 46 + "\n")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

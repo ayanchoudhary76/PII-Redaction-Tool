@@ -537,7 +537,7 @@ def run_evaluation(
         print(f"[GT] Comparing against ground truth: {gt_path}")
         gt_results = _compare_ground_truth(orig_entities, gt_path)
         print(
-            f"    ✓ Precision={_pct(gt_results['precision'])}  "
+            f"    >> Precision={_pct(gt_results['precision'])}  "
             f"Recall={_pct(gt_results['recall'])}  "
             f"F1={_pct(gt_results['f1'])}"
         )
@@ -562,9 +562,9 @@ def run_evaluation(
     total_orig = len(orig_entities)
     total_red = len(red_entities)
     residual_rate = total_red / total_orig if total_orig > 0 else 0.0
-    print("\n" + "═" * 50)
+    print("\n" + "=" * 50)
     print("  EVALUATION SUMMARY")
-    print("═" * 50)
+    print("=" * 50)
     print(f"  Original entities   : {total_orig}")
     print(f"  Residual entities   : {total_red}")
     print(f"  Residual rate       : {_pct(residual_rate)}")
@@ -575,7 +575,7 @@ def run_evaluation(
         print(f"  Precision (GT)      : {_pct(gt_results['precision'])}")
         print(f"  Recall (GT)         : {_pct(gt_results['recall'])}")
         print(f"  F1 (GT)             : {_pct(gt_results['f1'])}")
-    print("═" * 50 + "\n")
+    print("=" * 50 + "\n")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
